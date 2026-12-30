@@ -1,0 +1,6 @@
+{
+  "name": "HadirKu — UPT SPF SMPN 2 Percut Sei Tuan",
+  "description": "Sistem Absensi Digital, Kartu QR Siswa, Impor Dapodik, dan Pembinaan Karakter untuk UPT SPF SMPN 2 Percut Sei Tuan.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
