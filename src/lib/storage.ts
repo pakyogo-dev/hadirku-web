@@ -34,6 +34,10 @@ export function loadDatabase(): AppDatabase {
       ? {
           ...seed.settings,
           ...parsed.settings,
+          npsn:
+            !parsed.settings.npsn || parsed.settings.npsn === '10214102'
+              ? '10213898'
+              : parsed.settings.npsn,
           waMessageTemplate: parsed.settings.waMessageTemplate || DEFAULT_WA_TEMPLATE,
         }
       : seed.settings;
@@ -337,6 +341,10 @@ export function parseBackupFile(rawText: string): AppDatabase | null {
       settings: {
         ...seed.settings,
         ...candidate.settings,
+        npsn:
+          !candidate.settings.npsn || candidate.settings.npsn === '10214102'
+            ? '10213898'
+            : candidate.settings.npsn,
         waMessageTemplate:
           candidate.settings.waMessageTemplate || DEFAULT_WA_TEMPLATE,
       },

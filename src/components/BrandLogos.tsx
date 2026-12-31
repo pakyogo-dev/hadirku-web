@@ -24,6 +24,14 @@ export const LogoImage: React.FC<LogoProps> = ({
   const effectiveSrc =
     src || (fallbackType === 'school' ? DEFAULT_SCHOOL_LOGO : DEFAULT_REGENCY_LOGO);
 
+  // PNG asli Logo Kab. Deli Serdang memiliki margin transparan sekitar 30%
+  // (isi lambang ~59.8% x 70.0% dari kanvas 500x500), sedangkan logo sekolah
+  // memenuhi kanvas penuh. Skala 1.38x di dalam kotak overflow-hidden membuat
+  // tinggi kedua lambang tampil seimbang tanpa memotong bagian mana pun.
+  const isDefaultRegency =
+    fallbackType === 'regency' &&
+    (!src || src === DEFAULT_REGENCY_LOGO || src.includes('logo_ds-removebg-preview'));
+
   if (hasError) {
     return (
       <div
@@ -39,13 +47,29 @@ export const LogoImage: React.FC<LogoProps> = ({
     );
   }
 
+  if (isDefaultRegency) {
+    return (
+      <div
+        className={`${className} relative flex items-center justify-center overflow-hidden shrink-0`}
+      >
+        <img
+          src={effectiveSrc}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          onError={() => setHasError(true)}
+          className="w-full h-full object-contain scale-[1.38] origin-center select-none"
+        />
+      </div>
+    );
+  }
+
   return (
     <img
       src={effectiveSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setHasError(true)}
-      className={`${className} object-contain shrink-0`}
+      className={`${className} object-contain shrink-0 select-none`}
     />
   );
 };

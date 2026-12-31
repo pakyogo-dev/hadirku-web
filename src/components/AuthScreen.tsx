@@ -14,12 +14,15 @@ import {
 import { AuthUser, SchoolSettings, Student, UserAccount, UserRole } from '../types';
 import { DEFAULT_STUDENT_PASSWORD, DEMO_USERS } from '../data/seedData';
 import { LogoImage } from './BrandLogos';
+import { SyncState } from '../lib/firestoreSync';
+import { SyncStatusBadge } from './SyncStatusBadge';
 
 interface AuthScreenProps {
   settings: SchoolSettings;
   managedUsers: UserAccount[];
   students: Student[];
   studentPasswords: Record<string, string>;
+  syncState?: SyncState;
   onLogin: (user: AuthUser) => void;
 }
 
@@ -96,6 +99,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   managedUsers,
   students,
   studentPasswords,
+  syncState,
   onLogin,
 }) => {
   const [selectedRole, setSelectedRole] = useState<UserRole>('admin');
@@ -206,18 +210,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
         <div className="relative z-10">
           <div className="flex items-center gap-4 mb-8 lg:mb-12">
-            <div className="flex items-center gap-2.5 bg-white/95 rounded-xl px-3 py-2 shadow-sm">
+            <div className="flex items-center gap-3 bg-white/95 rounded-xl px-3.5 py-2.5 shadow-sm">
               <LogoImage
                 src={settings.regencyLogoUrl}
                 alt="Logo Kabupaten Deli Serdang"
-                className="w-10 h-10 sm:w-11 sm:h-11"
+                className="w-12 h-12 sm:w-14 sm:h-14"
                 fallbackType="regency"
               />
-              <div className="w-px h-8 bg-slate-200" />
+              <div className="w-px h-10 bg-slate-200" />
               <LogoImage
                 src={settings.schoolLogoUrl}
                 alt="Logo UPT SPF SMPN 2 Percut Sei Tuan"
-                className="w-10 h-10 sm:w-11 sm:h-11"
+                className="w-12 h-12 sm:w-14 sm:h-14"
                 fallbackType="school"
               />
             </div>
@@ -227,16 +231,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           </div>
 
-          <p className="text-sm font-medium text-gold-100/90 mb-3 tracking-wide">
-            {settings.schoolName}
+          <div className="mb-4 max-w-lg">
+            <h1 className="text-4xl sm:text-5xl font-bold leading-tight tracking-tight text-white">
+              HadirKu
+            </h1>
+            <p className="text-lg sm:text-xl font-semibold text-gold-100 mt-1.5 tracking-tight">
+              {settings.schoolName}
+            </p>
+          </div>
+          <p className="text-sm sm:text-base font-medium text-white/95 mb-2">
+            Sistem Absensi &amp; Pembinaan Karakter Siswa
           </p>
-          <h1
-            className="text-3xl sm:text-4xl lg:text-[2.6rem] font-bold leading-tight tracking-tight text-white mb-5 max-w-lg"
-            style={{ textWrap: 'balance' }}
-          >
-            HadirKu — Sistem Absensi &amp; Pembinaan Karakter Siswa
-          </h1>
-          <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed max-w-md">
+          <p className="text-sm sm:text-base text-slate-200/85 leading-relaxed max-w-md">
             Pencatatan kehadiran harian berbasis Kartu QR dan NISN, integrasi berkas Dapodik,
             notifikasi WhatsApp orang tua, serta pemantauan kedisiplinan siswa secara tertib.
           </p>
@@ -273,11 +279,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       {/* Right Login Form Panel */}
       <main className="flex-1 flex items-center justify-center px-5 py-8 sm:px-8 lg:px-14">
         <div className="w-full max-w-md">
-          <div className="mb-6">
-            <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Masuk ke HadirKu</h2>
-            <p className="text-sm text-slate-600 mt-1">
-              Pilih peran pengguna untuk melanjutkan ke ruang kerja sekolah.
-            </p>
+          <div className="mb-6 flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-2xl font-bold text-slate-900 tracking-tight">Masuk ke HadirKu</h2>
+              <p className="text-sm text-slate-600 mt-1">
+                Pilih peran pengguna untuk melanjutkan ke ruang kerja sekolah.
+              </p>
+            </div>
+            {syncState && <SyncStatusBadge syncState={syncState} compact={false} />}
           </div>
 
           {/* 4-Role Selector Tabs */}
@@ -438,6 +447,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               })}
             </div>
           </div>
+
+          <footer className="mt-8 pt-4 border-t border-slate-200/80 text-center">
+            <p className="text-xs font-medium text-slate-400 tracking-wide">
+              &copy; pakyogo-dev 2026
+            </p>
+          </footer>
         </div>
       </main>
     </div>

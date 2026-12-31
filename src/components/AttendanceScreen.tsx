@@ -429,7 +429,7 @@ export const AttendanceScreen: React.FC<AttendanceScreenProps> = ({
           <LogoImage
             src={settings.regencyLogoUrl}
             alt="Logo Deli Serdang"
-            className="w-14 h-14"
+            className="w-16 h-16"
             fallbackType="regency"
           />
           <div className="text-center flex-1">
@@ -437,7 +437,9 @@ export const AttendanceScreen: React.FC<AttendanceScreenProps> = ({
               Pemerintah Kabupaten Deli Serdang · Dinas Pendidikan
             </p>
             <h1 className="text-lg font-bold">{settings.schoolName}</h1>
-            <p className="text-xs text-slate-600">{settings.address}</p>
+            <p className="text-xs text-slate-600">
+              {settings.address} · NPSN {settings.npsn}
+            </p>
             <p className="text-xs font-semibold mt-1">
               Rekapitulasi Kehadiran Siswa — {formatIndonesianDate(selectedDate)}
             </p>
@@ -445,7 +447,7 @@ export const AttendanceScreen: React.FC<AttendanceScreenProps> = ({
           <LogoImage
             src={settings.schoolLogoUrl}
             alt="Logo SMPN 2 PST"
-            className="w-14 h-14"
+            className="w-16 h-16"
             fallbackType="school"
           />
         </div>

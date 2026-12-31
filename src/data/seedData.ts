@@ -149,7 +149,7 @@ export function buildSeedUsers(): UserAccount[] {
 
 export const DEFAULT_SETTINGS: SchoolSettings = {
   schoolName: 'UPT SPF SMPN 2 Percut Sei Tuan',
-  npsn: '10214102',
+  npsn: '10213898',
   subDistrict: 'Kec. Percut Sei Tuan',
   regency: 'Kab. Deli Serdang',
   province: 'Sumatera Utara',

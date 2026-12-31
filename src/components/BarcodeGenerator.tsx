@@ -73,7 +73,7 @@ const StudentIDCard: React.FC<StudentIDCardProps> = ({ student, settings, compac
         <LogoImage
           src={settings.regencyLogoUrl}
           alt="Logo Deli Serdang"
-          className="w-8 h-8 bg-white/95 rounded-md p-0.5"
+          className="w-9 h-9 bg-white/95 rounded-md p-0.5"
           fallbackType="regency"
         />
         <div className="text-center flex-1 min-w-0">
@@ -85,7 +85,7 @@ const StudentIDCard: React.FC<StudentIDCardProps> = ({ student, settings, compac
         <LogoImage
           src={settings.schoolLogoUrl}
           alt="Logo SMPN 2 Percut Sei Tuan"
-          className="w-8 h-8 bg-white/95 rounded-md p-0.5"
+          className="w-9 h-9 bg-white/95 rounded-md p-0.5"
           fallbackType="school"
         />
       </div>
@@ -111,7 +111,8 @@ const StudentIDCard: React.FC<StudentIDCardProps> = ({ student, settings, compac
           </div>
           <p className="mt-2 text-[10px] text-slate-500">
             Jenis Kelamin: {student.gender === 'L' ? 'Laki-laki' : 'Perempuan'} · T.A.{' '}
-            <span className="font-mono tabular-nums">{settings.academicYear}</span>
+            <span className="font-mono tabular-nums">{settings.academicYear}</span> · NPSN{' '}
+            <span className="font-mono tabular-nums">{settings.npsn}</span>
           </p>
         </div>
 

@@ -250,29 +250,31 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       {/* Institutional Banner */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-5">
         <div className="flex items-start sm:items-center gap-4 min-w-0">
-          <div className="flex items-center gap-2 shrink-0 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2">
+          <div className="flex items-center gap-2.5 shrink-0 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
             <LogoImage
               src={settings.regencyLogoUrl}
               alt="Logo Kabupaten Deli Serdang"
-              className="w-10 h-10 sm:w-12 sm:h-12"
+              className="w-11 h-11 sm:w-12 sm:h-12"
               fallbackType="regency"
             />
-            <div className="w-px h-8 bg-slate-200" />
+            <div className="w-px h-9 bg-slate-200" />
             <LogoImage
               src={settings.schoolLogoUrl}
               alt="Logo UPT SPF SMPN 2 Percut Sei Tuan"
-              className="w-10 h-10 sm:w-12 sm:h-12"
+              className="w-11 h-11 sm:w-12 sm:h-12"
               fallbackType="school"
             />
           </div>
           <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight truncate">
-              HadirKu — SMPN 2 Percut Sei Tuan
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 leading-tight tracking-tight">
+              HadirKu
             </h1>
+            <p className="text-sm sm:text-base font-semibold text-school-900 leading-snug">
+              {settings.schoolName}
+            </p>
             <p className="text-xs sm:text-sm text-slate-600 mt-1">
               {formatIndonesianDate(todayISO)} · Tahun Ajaran{' '}
-              <span className="font-mono tabular-nums">{settings.academicYear}</span> (
-              {settings.semester}) · NPSN{' '}
+              <span className="font-mono tabular-nums">{settings.academicYear}</span> · NPSN{' '}
               <span className="font-mono tabular-nums">{settings.npsn}</span>
             </p>
           </div>

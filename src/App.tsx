@@ -51,6 +51,29 @@ import { WhatsAppScreen } from './components/WhatsAppScreen';
 import { UsersScreen } from './components/UsersScreen';
 import { ProfilePasswordModal } from './components/ProfilePasswordModal';
 import { LogoImage } from './components/BrandLogos';
+import { SyncStatusBadge } from './components/SyncStatusBadge';
+import { createSeedDatabase } from './data/seedData';
+import {
+  SyncState,
+  ensureInitialSeedIfEmpty,
+  fsAddAuditLog,
+  fsBatchSaveAttendance,
+  fsBatchSaveStudents,
+  fsDeleteCharacter,
+  fsDeleteHoliday,
+  fsDeleteStudent,
+  fsDeleteUser,
+  fsReplaceEntireDatabase,
+  fsSaveAttendance,
+  fsSaveCharacter,
+  fsSaveHoliday,
+  fsSaveSettings,
+  fsSaveStudent,
+  fsSaveUser,
+  fsUpdateStudentPassword,
+  subscribeFirestoreDatabase,
+} from './lib/firestoreSync';
+import { OperationType, handleFirestoreError } from './firebase';
 
 interface NavItem {
   id: NavTab;
@@ -85,6 +108,12 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [syncState, setSyncState] = useState<SyncState>({
+    status: 'connecting',
+    lastSyncedAt: null,
+    errorMessage: null,
+    errorCode: null,
+  });
 
   const todayISO = getTodayISO();
 
@@ -106,6 +135,153 @@ export default function App() {
     setToast({ message, type });
   }, []);
 
+  const runCloudWrite = useCallback(
+    (label: string, fn: () => Promise<void>) => {
+      setSyncState((prev) => ({
+        ...prev,
+        status: prev.status === 'error' ? 'error' : 'syncing',
+      }));
+      void fn()
+        .then(() => {
+          setSyncState({
+            status: 'online',
+            lastSyncedAt: new Date().toISOString(),
+            errorMessage: null,
+            errorCode: null,
+          });
+        })
+        .catch((err) => {
+          const info = handleFirestoreError(err, OperationType.WRITE, label);
+          const isOffline =
+            info.code === 'unavailable' ||
+            info.code === 'failed-precondition' ||
+            !navigator.onLine;
+          setSyncState({
+            status: isOffline ? 'offline' : 'error',
+            lastSyncedAt: null,
+            errorMessage:
+              info.code === 'permission-denied'
+                ? 'Akses tulis Firestore ditolak. Periksa Firestore Security Rules.'
+                : info.error,
+            errorCode: info.code ?? null,
+          });
+          notify(
+            isOffline
+              ? 'Sedang offline: perubahan disimpan sementara di perangkat ini.'
+              : 'Gagal menyinkronkan perubahan ke Firestore.',
+            'warning'
+          );
+        });
+    },
+    [notify]
+  );
+
+  // Koneksi Real-Time Firebase Firestore & Seeding Awal Sekali Jalan
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    const seed = createSeedDatabase();
+
+    const startSync = async () => {
+      setSyncState((prev) => ({ ...prev, status: 'connecting' }));
+      const seedRes = await ensureInitialSeedIfEmpty(seed);
+      if (!active) return;
+
+      if (seedRes.error) {
+        const isOffline =
+          seedRes.error.code === 'unavailable' ||
+          seedRes.error.code === 'failed-precondition' ||
+          !navigator.onLine;
+        setSyncState({
+          status: isOffline ? 'offline' : 'error',
+          lastSyncedAt: null,
+          errorMessage: seedRes.error.message,
+          errorCode: seedRes.error.code ?? null,
+        });
+      }
+
+      unsubscribe = subscribeFirestoreDatabase(
+        (patch, fromCache) => {
+          if (!active) return;
+          setDb((prev) => ({
+            ...prev,
+            students: patch.students ?? prev.students,
+            attendance: patch.attendance ?? prev.attendance,
+            characterRecords: patch.characterRecords ?? prev.characterRecords,
+            auditLogs: patch.auditLogs ?? prev.auditLogs,
+            managedUsers:
+              patch.managedUsers && patch.managedUsers.length > 0
+                ? patch.managedUsers
+                : prev.managedUsers,
+            holidays: patch.holidays ?? prev.holidays,
+            studentPasswords: patch.studentPasswords ?? prev.studentPasswords,
+            settings: patch.settings
+              ? { ...prev.settings, ...patch.settings }
+              : prev.settings,
+          }));
+          setSyncState({
+            status: fromCache && !navigator.onLine ? 'offline' : 'online',
+            lastSyncedAt: new Date().toISOString(),
+            errorMessage: null,
+            errorCode: null,
+          });
+        },
+        (err) => {
+          if (!active) return;
+          setSyncState({
+            status: err.isOffline ? 'offline' : 'error',
+            lastSyncedAt: null,
+            errorMessage: err.message,
+            errorCode: err.code ?? null,
+          });
+        }
+      );
+    };
+
+    void startSync();
+
+    const handleOnline = () => {
+      setSyncState((prev) =>
+        prev.status === 'offline' ? { ...prev, status: 'connecting' } : prev
+      );
+    };
+    const handleOffline = () => {
+      setSyncState((prev) => ({
+        ...prev,
+        status: 'offline',
+        errorMessage: 'Koneksi internet terputus — memakai cache lokal sementara.',
+      }));
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const makeAuditEntry = useCallback(
+    (
+      actor: AuthUser,
+      category: AuditCategory,
+      action: string,
+      details: string
+    ) => ({
+      id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      category,
+      actorName: actor.name,
+      actorRole: actor.role,
+      action,
+      details,
+    }),
+    []
+  );
+
   const appendAudit = useCallback(
     (
       prev: AppDatabase,
@@ -114,43 +290,33 @@ export default function App() {
       action: string,
       details: string
     ) => {
-      return [
-        {
-          id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: new Date().toISOString(),
-          category,
-          actorName: actor.name,
-          actorRole: actor.role,
-          action,
-          details,
-        },
-        ...prev.auditLogs,
-      ].slice(0, 200);
+      return [makeAuditEntry(actor, category, action, details), ...prev.auditLogs].slice(0, 200);
     },
-    []
+    [makeAuditEntry]
   );
 
   const handleLogin = (loggedUser: AuthUser) => {
     setUser(loggedUser);
     setActiveTab('dashboard');
+    const logEntry = makeAuditEntry(
+      loggedUser,
+      'LOGIN',
+      'Masuk ke Aplikasi',
+      `${loggedUser.name} masuk sebagai ${
+        loggedUser.role === 'admin'
+          ? 'Admin / Operator'
+          : loggedUser.role === 'kepsek'
+          ? 'Kepala Sekolah'
+          : loggedUser.role === 'guru'
+          ? 'Guru / Wali Kelas'
+          : 'Siswa'
+      }.`
+    );
     setDb((prev) => ({
       ...prev,
-      auditLogs: appendAudit(
-        prev,
-        loggedUser,
-        'LOGIN',
-        'Masuk ke Aplikasi',
-        `${loggedUser.name} masuk sebagai ${
-          loggedUser.role === 'admin'
-            ? 'Admin / Operator'
-            : loggedUser.role === 'kepsek'
-            ? 'Kepala Sekolah'
-            : loggedUser.role === 'guru'
-            ? 'Guru / Wali Kelas'
-            : 'Siswa'
-        }.`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite('audit_logs/login', () => fsAddAuditLog(logEntry));
     notify(`Selamat datang, ${loggedUser.name}.`, 'success');
   };
 
@@ -180,53 +346,12 @@ export default function App() {
     note?: string;
   }) => {
     if (!user) return;
-    setDb((prev) => {
-      const recId = `att-${payload.date}-${payload.student.nisn}`;
-      const existing = prev.attendance.find((a) => a.id === recId);
+    const recId = `att-${payload.date}-${payload.student.nisn}`;
+    const existing = db.attendance.find((a) => a.id === recId);
 
-      if (payload.mode === 'pulang') {
-        const nextStatus: AttendanceStatus = existing?.status ?? payload.status ?? 'Hadir';
-        const nextJamPulang = payload.jamPulang ?? payload.time;
-        const newRecord: AttendanceRecord = {
-          id: recId,
-          studentId: payload.student.id,
-          nisn: payload.student.nisn,
-          studentName: payload.student.name,
-          className: payload.student.className,
-          date: payload.date,
-          time: existing?.time ?? payload.time,
-          jamDatang: existing?.jamDatang ?? (existing && !['Izin', 'Sakit', 'Alpha'].includes(existing.status) ? existing.time : undefined),
-          jamPulang: nextJamPulang,
-          status: nextStatus,
-          method: existing?.method ?? payload.method,
-          note: payload.note ?? existing?.note ?? '',
-          recordedBy: user.name,
-          updatedAt: new Date().toISOString(),
-        };
-
-        const nextAttendance = existing
-          ? prev.attendance.map((a) => (a.id === recId ? newRecord : a))
-          : [newRecord, ...prev.attendance];
-
-        const detailText = `${payload.student.name} (${payload.student.className}) — Absen Pulang pukul ${nextJamPulang} WIB via ${payload.method}.`;
-        return {
-          ...prev,
-          attendance: nextAttendance,
-          auditLogs: appendAudit(prev, user, 'ABSENSI', 'Pencatatan Absen Pulang', detailText),
-        };
-      }
-
-      const isAbsentStatus =
-        payload.status === 'Izin' ||
-        payload.status === 'Sakit' ||
-        payload.status === 'Alpha';
-      const nextJamDatang =
-        payload.jamDatang !== undefined
-          ? payload.jamDatang
-          : isAbsentStatus
-          ? undefined
-          : existing?.jamDatang ?? payload.time;
-
+    if (payload.mode === 'pulang') {
+      const nextStatus: AttendanceStatus = existing?.status ?? payload.status ?? 'Hadir';
+      const nextJamPulang = payload.jamPulang ?? payload.time;
       const newRecord: AttendanceRecord = {
         id: recId,
         studentId: payload.student.id,
@@ -234,124 +359,187 @@ export default function App() {
         studentName: payload.student.name,
         className: payload.student.className,
         date: payload.date,
-        time: payload.time,
-        jamDatang: nextJamDatang,
-        jamPulang: payload.jamPulang ?? existing?.jamPulang,
-        status: payload.status,
-        method: payload.method,
+        time: existing?.time ?? payload.time,
+        jamDatang:
+          existing?.jamDatang ??
+          (existing && !['Izin', 'Sakit', 'Alpha'].includes(existing.status)
+            ? existing.time
+            : undefined),
+        jamPulang: nextJamPulang,
+        status: nextStatus,
+        method: existing?.method ?? payload.method,
         note: payload.note ?? existing?.note ?? '',
         recordedBy: user.name,
         updatedAt: new Date().toISOString(),
       };
+      const logEntry = makeAuditEntry(
+        user,
+        'ABSENSI',
+        'Pencatatan Absen Pulang',
+        `${payload.student.name} (${payload.student.className}) — Absen Pulang pukul ${nextJamPulang} WIB via ${payload.method}.`
+      );
+      setDb((prev) => ({
+        ...prev,
+        attendance: prev.attendance.some((a) => a.id === recId)
+          ? prev.attendance.map((a) => (a.id === recId ? newRecord : a))
+          : [newRecord, ...prev.attendance],
+        auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
+      }));
+      runCloudWrite(`attendance_records/${recId}`, async () => {
+        await fsSaveAttendance(newRecord);
+        await fsAddAuditLog(logEntry);
+      });
+      return;
+    }
 
-      const nextAttendance = existing
+    const isAbsentStatus =
+      payload.status === 'Izin' ||
+      payload.status === 'Sakit' ||
+      payload.status === 'Alpha';
+    const nextJamDatang =
+      payload.jamDatang !== undefined
+        ? payload.jamDatang
+        : isAbsentStatus
+        ? undefined
+        : existing?.jamDatang ?? payload.time;
+
+    const newRecord: AttendanceRecord = {
+      id: recId,
+      studentId: payload.student.id,
+      nisn: payload.student.nisn,
+      studentName: payload.student.name,
+      className: payload.student.className,
+      date: payload.date,
+      time: payload.time,
+      jamDatang: nextJamDatang,
+      jamPulang: payload.jamPulang ?? existing?.jamPulang,
+      status: payload.status,
+      method: payload.method,
+      note: payload.note ?? existing?.note ?? '',
+      recordedBy: user.name,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const autoId = `chr-auto-${recId}`;
+    let autoEntry: CharacterRecord | undefined;
+    if (
+      db.settings.autoCharacterPointOnLate &&
+      (payload.status === 'Terlambat' || payload.status === 'Alpha')
+    ) {
+      const isLate = payload.status === 'Terlambat';
+      autoEntry = {
+        id: autoId,
+        studentId: payload.student.id,
+        nisn: payload.student.nisn,
+        studentName: payload.student.name,
+        className: payload.student.className,
+        date: payload.date,
+        type: 'Pelanggaran',
+        category: isLate ? 'Keterlambatan' : 'Ketidakhadiran Tanpa Keterangan',
+        description: isLate
+          ? `Terlambat hadir pukul ${payload.time}${newRecord.note ? ` (${newRecord.note})` : ''}`
+          : `Tidak hadir tanpa keterangan (Alpha)${newRecord.note ? ` — ${newRecord.note}` : ''}`,
+        points: isLate ? db.settings.latePenaltyPoints : db.settings.alphaPenaltyPoints,
+        linkedAttendanceId: recId,
+        recordedBy: 'Sistem HadirKu',
+        createdAt: new Date().toISOString(),
+      };
+    }
+
+    const actionLabel = existing ? 'Perubahan Status Absensi' : 'Pencatatan Absensi Baru';
+    const detailText = `${payload.student.name} (${payload.student.className}) — ${payload.status} pukul ${payload.time} WIB via ${payload.method}${
+      existing && existing.status !== payload.status
+        ? ` (sebelumnya ${existing.status})`
+        : ''
+    }.`;
+    const logEntry = makeAuditEntry(user, 'ABSENSI', actionLabel, detailText);
+
+    setDb((prev) => {
+      const nextAttendance = prev.attendance.some((a) => a.id === recId)
         ? prev.attendance.map((a) => (a.id === recId ? newRecord : a))
         : [newRecord, ...prev.attendance];
-
-      // Auto-sync character point record when Late/Alpha
-      let nextCharacter = prev.characterRecords.filter(
-        (c) => c.linkedAttendanceId !== recId
-      );
-
-      if (
-        prev.settings.autoCharacterPointOnLate &&
-        (payload.status === 'Terlambat' || payload.status === 'Alpha')
-      ) {
-        const isLate = payload.status === 'Terlambat';
-        const autoEntry: CharacterRecord = {
-          id: `chr-auto-${recId}`,
-          studentId: payload.student.id,
-          nisn: payload.student.nisn,
-          studentName: payload.student.name,
-          className: payload.student.className,
-          date: payload.date,
-          type: 'Pelanggaran',
-          category: isLate ? 'Keterlambatan' : 'Ketidakhadiran Tanpa Keterangan',
-          description: isLate
-            ? `Terlambat hadir pukul ${payload.time}${newRecord.note ? ` (${newRecord.note})` : ''}`
-            : `Tidak hadir tanpa keterangan (Alpha)${newRecord.note ? ` — ${newRecord.note}` : ''}`,
-          points: isLate ? prev.settings.latePenaltyPoints : prev.settings.alphaPenaltyPoints,
-          linkedAttendanceId: recId,
-          recordedBy: 'Sistem HadirKu',
-          createdAt: new Date().toISOString(),
-        };
+      let nextCharacter = prev.characterRecords.filter((c) => c.linkedAttendanceId !== recId);
+      if (autoEntry) {
         nextCharacter = [autoEntry, ...nextCharacter];
       }
-
-      const actionLabel = existing ? 'Perubahan Status Absensi' : 'Pencatatan Absensi Baru';
-      const detailText = `${payload.student.name} (${payload.student.className}) — ${payload.status} pukul ${payload.time} WIB via ${payload.method}${
-        existing && existing.status !== payload.status
-          ? ` (sebelumnya ${existing.status})`
-          : ''
-      }.`;
-
       return {
         ...prev,
         attendance: nextAttendance,
         characterRecords: nextCharacter,
-        auditLogs: appendAudit(prev, user, 'ABSENSI', actionLabel, detailText),
+        auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
       };
+    });
+
+    runCloudWrite(`attendance_records/${recId}`, async () => {
+      await fsSaveAttendance(newRecord, { removeId: autoId, entry: autoEntry });
+      await fsAddAuditLog(logEntry);
     });
   };
 
   const handleBulkMarkPresent = (studentsToMark: Student[], date: string, time: string) => {
     if (!user) return;
-    setDb((prev) => {
-      const additions: AttendanceRecord[] = studentsToMark.map((s) => {
-        const recId = `att-${date}-${s.nisn}`;
-        const existing = prev.attendance.find((a) => a.id === recId);
-        return {
-          id: recId,
-          studentId: s.id,
-          nisn: s.nisn,
-          studentName: s.name,
-          className: s.className,
-          date,
-          time,
-          jamDatang: time,
-          jamPulang: existing?.jamPulang,
-          status: 'Hadir',
-          method: 'Manual',
-          note: 'Absensi massal kelas',
-          recordedBy: user.name,
-          updatedAt: new Date().toISOString(),
-        };
-      });
-      const additionIds = new Set(additions.map((a) => a.id));
-      const nextAttendance = [
+    const additions: AttendanceRecord[] = studentsToMark.map((s) => {
+      const recId = `att-${date}-${s.nisn}`;
+      const existing = db.attendance.find((a) => a.id === recId);
+      return {
+        id: recId,
+        studentId: s.id,
+        nisn: s.nisn,
+        studentName: s.name,
+        className: s.className,
+        date,
+        time,
+        jamDatang: time,
+        jamPulang: existing?.jamPulang,
+        status: 'Hadir',
+        method: 'Manual',
+        note: 'Absensi massal kelas',
+        recordedBy: user.name,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    const additionIds = new Set(additions.map((a) => a.id));
+    const logEntry = makeAuditEntry(
+      user,
+      'ABSENSI',
+      'Absensi Massal Hadir',
+      `Menandai ${additions.length} siswa berstatus Hadir untuk tanggal ${date}.`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      attendance: [
         ...additions,
         ...prev.attendance.filter((a) => !additionIds.has(a.id)),
-      ];
+      ],
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
+    }));
 
-      return {
-        ...prev,
-        attendance: nextAttendance,
-        auditLogs: appendAudit(
-          prev,
-          user,
-          'ABSENSI',
-          'Absensi Massal Hadir',
-          `Menandai ${additions.length} siswa berstatus Hadir untuk tanggal ${date}.`
-        ),
-      };
+    runCloudWrite('attendance_records/bulk', async () => {
+      await fsBatchSaveAttendance(additions);
+      await fsAddAuditLog(logEntry);
     });
   };
 
   const handleSaveStudent = (student: Student, isNew: boolean) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'SISWA',
+      isNew ? 'Tambah Siswa Baru' : 'Perbarui Data Siswa',
+      `${student.name} (NISN ${student.nisn}, Kelas ${student.className}).`
+    );
     setDb((prev) => ({
       ...prev,
       students: isNew
         ? [...prev.students, student]
         : prev.students.map((s) => (s.id === student.id ? student : s)),
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'SISWA',
-        isNew ? 'Tambah Siswa Baru' : 'Perbarui Data Siswa',
-        `${student.name} (NISN ${student.nisn}, Kelas ${student.className}).`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`students/${student.id}`, async () => {
+      await fsSaveStudent(student);
+      await fsAddAuditLog(logEntry);
+    });
     notify(
       isNew
         ? `Siswa ${student.name} berhasil ditambahkan.`
@@ -362,17 +550,21 @@ export default function App() {
 
   const handleDeleteStudent = (student: Student) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'SISWA',
+      'Hapus Data Siswa',
+      `Menghapus ${student.name} (NISN ${student.nisn}, Kelas ${student.className}).`
+    );
     setDb((prev) => ({
       ...prev,
       students: prev.students.filter((s) => s.id !== student.id),
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'SISWA',
-        'Hapus Data Siswa',
-        `Menghapus ${student.name} (NISN ${student.nisn}, Kelas ${student.className}).`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`students/${student.id}`, async () => {
+      await fsDeleteStudent(student.id);
+      await fsAddAuditLog(logEntry);
+    });
     notify(`Data ${student.name} telah dihapus.`, 'warning');
   };
 
@@ -382,35 +574,44 @@ export default function App() {
     updateDuplicates: boolean
   ) => {
     if (!user) return;
-    setDb((prev) => {
-      const byNisn = new Map(prev.students.map((s) => [s.nisn, s]));
-      let addedCount = 0;
-      let updatedCount = 0;
+    const byNisn = new Map(db.students.map((s) => [s.nisn, s]));
+    const changed: Student[] = [];
+    let addedCount = 0;
+    let updatedCount = 0;
 
-      rows.forEach((row) => {
-        const existing = byNisn.get(row.nisn);
-        if (existing) {
-          if (updateDuplicates) {
-            byNisn.set(row.nisn, { ...existing, ...row, id: existing.id });
-            updatedCount += 1;
-          }
-        } else {
-          byNisn.set(row.nisn, row);
-          addedCount += 1;
+    rows.forEach((row) => {
+      const existing = byNisn.get(row.nisn);
+      if (existing) {
+        if (updateDuplicates) {
+          const merged = { ...existing, ...row, id: existing.id };
+          byNisn.set(row.nisn, merged);
+          changed.push(merged);
+          updatedCount += 1;
         }
-      });
+      } else {
+        byNisn.set(row.nisn, row);
+        changed.push(row);
+        addedCount += 1;
+      }
+    });
 
-      return {
-        ...prev,
-        students: Array.from(byNisn.values()),
-        auditLogs: appendAudit(
-          prev,
-          user,
-          'IMPOR',
-          'Impor Data Dapodik',
-          `Berkas "${fileName}": ${addedCount} siswa baru ditambahkan, ${updatedCount} data diperbarui.`
-        ),
-      };
+    const logEntry = makeAuditEntry(
+      user,
+      'IMPOR',
+      'Impor Data Dapodik',
+      `Berkas "${fileName}": ${addedCount} siswa baru ditambahkan, ${updatedCount} data diperbarui.`
+    );
+
+    setDb((prev) => ({
+      ...prev,
+      students: Array.from(byNisn.values()),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
+    }));
+    runCloudWrite('students/import', async () => {
+      if (changed.length > 0) {
+        await fsBatchSaveStudents(changed);
+      }
+      await fsAddAuditLog(logEntry);
     });
     notify(`Impor Dapodik selesai (${rows.length} baris diproses).`, 'success');
   };
@@ -422,68 +623,85 @@ export default function App() {
       id: `chr-${Date.now()}`,
       createdAt: new Date().toISOString(),
     };
+    const logEntry = makeAuditEntry(
+      user,
+      'KARAKTER',
+      `Catatan ${entry.type}`,
+      `${entry.studentName} (${entry.className}): ${entry.points > 0 ? '+' : ''}${entry.points} poin — ${entry.category}.`
+    );
     setDb((prev) => ({
       ...prev,
       characterRecords: [entry, ...prev.characterRecords],
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'KARAKTER',
-        `Catatan ${entry.type}`,
-        `${entry.studentName} (${entry.className}): ${entry.points > 0 ? '+' : ''}${entry.points} poin — ${entry.category}.`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`character_records/${entry.id}`, async () => {
+      await fsSaveCharacter(entry);
+      await fsAddAuditLog(logEntry);
+    });
     notify(`Catatan ${entry.type} untuk ${entry.studentName} berhasil disimpan.`, 'success');
   };
 
   const handleDeleteCharacter = (record: CharacterRecord) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'KARAKTER',
+      'Hapus Catatan Karakter',
+      `Menghapus catatan ${record.type} (${record.points} poin) milik ${record.studentName}.`
+    );
     setDb((prev) => ({
       ...prev,
       characterRecords: prev.characterRecords.filter((c) => c.id !== record.id),
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'KARAKTER',
-        'Hapus Catatan Karakter',
-        `Menghapus catatan ${record.type} (${record.points} poin) milik ${record.studentName}.`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`character_records/${record.id}`, async () => {
+      await fsDeleteCharacter(record.id);
+      await fsAddAuditLog(logEntry);
+    });
     notify('Catatan karakter dihapus.', 'warning');
   };
 
   const handleSaveSettings = (next: SchoolSettings) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'PENGATURAN',
+      'Perbarui Pengaturan Sekolah',
+      `Jam masuk: ${next.schoolStartTime} WIB (toleransi ${next.lateToleranceMinutes} menit), Kepala Sekolah: ${next.principalName}.`
+    );
     setDb((prev) => ({
       ...prev,
       settings: next,
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'PENGATURAN',
-        'Perbarui Pengaturan Sekolah',
-        `Jam masuk: ${next.schoolStartTime} WIB (toleransi ${next.lateToleranceMinutes} menit), Kepala Sekolah: ${next.principalName}.`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite('school_settings/main', async () => {
+      await fsSaveSettings(next);
+      await fsAddAuditLog(logEntry);
+    });
     notify('Pengaturan sekolah berhasil disimpan.', 'success');
   };
 
   const handleSaveWaTemplate = (template: string) => {
     if (!user) return;
+    const nextSettings: SchoolSettings = {
+      ...db.settings,
+      waMessageTemplate: template,
+    };
+    const logEntry = makeAuditEntry(
+      user,
+      'WHATSAPP',
+      'Perbarui Template WA',
+      'Template pesan otomatis notifikasi orang tua diperbarui.'
+    );
     setDb((prev) => ({
       ...prev,
-      settings: {
-        ...prev.settings,
-        waMessageTemplate: template,
-      },
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'WHATSAPP',
-        'Perbarui Template WA',
-        'Template pesan otomatis notifikasi orang tua diperbarui.'
-      ),
+      settings: nextSettings,
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite('school_settings/main', async () => {
+      await fsSaveSettings(nextSettings);
+      await fsAddAuditLog(logEntry);
+    });
   };
 
   const handleLogWhatsAppSend = (
@@ -493,21 +711,22 @@ export default function App() {
     phone: string
   ) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'WHATSAPP',
+      'Kirim Notifikasi WA',
+      `Membuka WhatsApp untuk wali ${studentName} (${className}, status: ${status}) ke +${phone}.`
+    );
     setDb((prev) => ({
       ...prev,
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'WHATSAPP',
-        'Kirim Notifikasi WA',
-        `Membuka WhatsApp untuk wali ${studentName} (${className}, status: ${status}) ke +${phone}.`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite('audit_logs/wa', () => fsAddAuditLog(logEntry));
   };
 
   const handleRestoreDatabase = (restored: AppDatabase, fileName: string) => {
     if (!user) return;
-    setDb({
+    const nextDb: AppDatabase = {
       ...restored,
       auditLogs: appendAudit(
         restored,
@@ -516,25 +735,31 @@ export default function App() {
         'Restore Database Backup',
         `Memulihkan ${restored.students.length} data siswa & ${restored.attendance.length} catatan absensi dari "${fileName}".`
       ),
-    });
+    };
+    setDb(nextDb);
+    runCloudWrite('firestore/restore', () => fsReplaceEntireDatabase(nextDb));
     notify(`Database berhasil dipulihkan dari "${fileName}".`, 'success');
   };
 
   const handleSaveUserAccount = (account: UserAccount, isNew: boolean) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'PENGGUNA',
+      isNew ? 'Tambah Akun Pengguna' : 'Perbarui Akun Pengguna',
+      `${account.name} (username: ${account.username}, peran: ${account.role}).`
+    );
     setDb((prev) => ({
       ...prev,
       managedUsers: isNew
         ? [...prev.managedUsers, account]
         : prev.managedUsers.map((u) => (u.id === account.id ? account : u)),
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'PENGGUNA',
-        isNew ? 'Tambah Akun Pengguna' : 'Perbarui Akun Pengguna',
-        `${account.name} (username: ${account.username}, peran: ${account.role}).`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`managed_users/${account.id}`, async () => {
+      await fsSaveUser(account);
+      await fsAddAuditLog(logEntry);
+    });
     notify(
       isNew
         ? `Akun ${account.username} berhasil ditambahkan.`
@@ -545,54 +770,65 @@ export default function App() {
 
   const handleDeleteUserAccount = (account: UserAccount) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'PENGGUNA',
+      'Hapus Akun Pengguna',
+      `Menghapus akun ${account.name} (username: ${account.username}).`
+    );
     setDb((prev) => ({
       ...prev,
       managedUsers: prev.managedUsers.filter((u) => u.id !== account.id),
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'PENGGUNA',
-        'Hapus Akun Pengguna',
-        `Menghapus akun ${account.name} (username: ${account.username}).`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`managed_users/${account.id}`, async () => {
+      await fsDeleteUser(account.id);
+      await fsAddAuditLog(logEntry);
+    });
     notify(`Akun ${account.username} telah dihapus.`, 'warning');
   };
 
   const handleResetUserPassword = (account: UserAccount, newPassword: string) => {
     if (!user) return;
+    const updated: UserAccount = { ...account, password: newPassword };
+    const logEntry = makeAuditEntry(
+      user,
+      'PENGGUNA',
+      'Reset Password Staf',
+      `Mereset password akun ${account.name} (${account.username}).`
+    );
     setDb((prev) => ({
       ...prev,
-      managedUsers: prev.managedUsers.map((u) =>
-        u.id === account.id ? { ...u, password: newPassword } : u
-      ),
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'PENGGUNA',
-        'Reset Password Staf',
-        `Mereset password akun ${account.name} (${account.username}).`
-      ),
+      managedUsers: prev.managedUsers.map((u) => (u.id === account.id ? updated : u)),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`managed_users/${account.id}`, async () => {
+      await fsSaveUser(updated);
+      await fsAddAuditLog(logEntry);
+    });
     notify(`Password untuk ${account.name} berhasil direset.`, 'success');
   };
 
   const handleResetStudentPassword = (student: Student) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'PENGGUNA',
+      'Reset Password Siswa',
+      `Mereset password ${student.name} (NISN ${student.nisn}) ke default 123456.`
+    );
     setDb((prev) => {
       const nextMap = { ...prev.studentPasswords };
       delete nextMap[student.nisn];
       return {
         ...prev,
         studentPasswords: nextMap,
-        auditLogs: appendAudit(
-          prev,
-          user,
-          'PENGGUNA',
-          'Reset Password Siswa',
-          `Mereset password ${student.name} (NISN ${student.nisn}) ke default 123456.`
-        ),
+        auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
       };
+    });
+    runCloudWrite(`student_passwords/${student.nisn}`, async () => {
+      await fsUpdateStudentPassword(student.nisn, null);
+      await fsAddAuditLog(logEntry);
     });
     notify(`Password ${student.name} direset ke 123456.`, 'success');
   };
@@ -600,21 +836,35 @@ export default function App() {
   const handleChangeOwnPassword = (newPassword: string) => {
     if (!user) return;
     if (user.role === 'siswa') {
+      const logEntry = makeAuditEntry(
+        user,
+        'PENGGUNA',
+        'Ganti Password Pribadi',
+        `Siswa ${user.name} (NISN ${user.nipOrNisn}) memperbarui password.`
+      );
       setDb((prev) => ({
         ...prev,
         studentPasswords: {
           ...prev.studentPasswords,
           [user.nipOrNisn]: newPassword,
         },
-        auditLogs: appendAudit(
-          prev,
-          user,
-          'PENGGUNA',
-          'Ganti Password Pribadi',
-          `Siswa ${user.name} (NISN ${user.nipOrNisn}) memperbarui password.`
-        ),
+        auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
       }));
+      runCloudWrite(`student_passwords/${user.nipOrNisn}`, async () => {
+        await fsUpdateStudentPassword(user.nipOrNisn, newPassword);
+        await fsAddAuditLog(logEntry);
+      });
     } else {
+      const targetUser = db.managedUsers.find(
+        (u) => u.id === user.id || u.username === user.username
+      );
+      const updatedUser = targetUser ? { ...targetUser, password: newPassword } : null;
+      const logEntry = makeAuditEntry(
+        user,
+        'PENGGUNA',
+        'Ganti Password Pribadi',
+        `${user.name} (${user.username}) memperbarui password.`
+      );
       setDb((prev) => ({
         ...prev,
         managedUsers: prev.managedUsers.map((u) =>
@@ -622,44 +872,47 @@ export default function App() {
             ? { ...u, password: newPassword }
             : u
         ),
-        auditLogs: appendAudit(
-          prev,
-          user,
-          'PENGGUNA',
-          'Ganti Password Pribadi',
-          `${user.name} (${user.username}) memperbarui password.`
-        ),
+        auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
       }));
+      runCloudWrite(`managed_users/${user.id}`, async () => {
+        if (updatedUser) {
+          await fsSaveUser(updatedUser);
+        }
+        await fsAddAuditLog(logEntry);
+      });
     }
     notify('Password Anda berhasil diperbarui.', 'success');
   };
 
   const handleAddHoliday = (entry: Omit<HolidayEntry, 'id'>) => {
     if (!user) return;
-    let isUpdate = false;
+    const existing = (db.holidays || []).find((h) => h.date === entry.date);
+    const isUpdate = Boolean(existing);
+    const nextHoliday: HolidayEntry = {
+      id: existing ? existing.id : `hol-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ...entry,
+    };
+    const logEntry = makeAuditEntry(
+      user,
+      'PENGATURAN',
+      isUpdate ? 'Perbarui Hari Libur' : 'Tambah Hari Libur',
+      `${entry.date} — ${entry.name} (${entry.type}).`
+    );
+
     setDb((prev) => {
-      const existing = (prev.holidays || []).find((h) => h.date === entry.date);
-      isUpdate = Boolean(existing);
-      const nextHoliday: HolidayEntry = {
-        id: existing ? existing.id : `hol-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        ...entry,
-      };
-      const nextHolidays = existing
+      const nextHolidays = (prev.holidays || []).some((h) => h.date === entry.date)
         ? prev.holidays.map((h) => (h.date === entry.date ? nextHoliday : h))
         : [...(prev.holidays || []), nextHoliday];
       nextHolidays.sort((a, b) => a.date.localeCompare(b.date));
-
       return {
         ...prev,
         holidays: nextHolidays,
-        auditLogs: appendAudit(
-          prev,
-          user,
-          'PENGATURAN',
-          isUpdate ? 'Perbarui Hari Libur' : 'Tambah Hari Libur',
-          `${entry.date} — ${entry.name} (${entry.type}).`
-        ),
+        auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
       };
+    });
+    runCloudWrite(`holidays/${nextHoliday.id}`, async () => {
+      await fsSaveHoliday(nextHoliday);
+      await fsAddAuditLog(logEntry);
     });
     notify(
       isUpdate
@@ -671,23 +924,28 @@ export default function App() {
 
   const handleDeleteHoliday = (entry: HolidayEntry) => {
     if (!user) return;
+    const logEntry = makeAuditEntry(
+      user,
+      'PENGATURAN',
+      'Hapus Hari Libur',
+      `Menghapus ${entry.date} — ${entry.name} (${entry.type}).`
+    );
     setDb((prev) => ({
       ...prev,
       holidays: (prev.holidays || []).filter((h) => h.id !== entry.id),
-      auditLogs: appendAudit(
-        prev,
-        user,
-        'PENGATURAN',
-        'Hapus Hari Libur',
-        `Menghapus ${entry.date} — ${entry.name} (${entry.type}).`
-      ),
+      auditLogs: [logEntry, ...prev.auditLogs].slice(0, 200),
     }));
+    runCloudWrite(`holidays/${entry.id}`, async () => {
+      await fsDeleteHoliday(entry.id);
+      await fsAddAuditLog(logEntry);
+    });
     notify(`Tanggal libur "${entry.name}" dihapus dari kalender.`, 'success');
   };
 
   const handleResetDemoData = () => {
     const fresh = resetDatabaseToDemo();
     setDb(fresh);
+    runCloudWrite('firestore/reset-demo', () => fsReplaceEntireDatabase(fresh));
     notify('Data demo berhasil dikembalikan ke kondisi awal.', 'success');
   };
 
@@ -698,6 +956,7 @@ export default function App() {
         managedUsers={db.managedUsers}
         students={db.students}
         studentPasswords={db.studentPasswords}
+        syncState={syncState}
         onLogin={handleLogin}
       />
     );
@@ -726,16 +985,18 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 flex">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
-        <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-3 shrink-0">
+        <div className="h-16 px-4 border-b border-slate-200 flex items-center gap-3 shrink-0">
           <LogoImage
             src={db.settings.schoolLogoUrl}
-            alt="Logo SMPN 2 Percut Sei Tuan"
+            alt="Logo UPT SPF SMPN 2 Percut Sei Tuan"
             className="w-9 h-9"
             fallbackType="school"
           />
           <div className="min-w-0">
-            <p className="text-base font-bold text-school-900 leading-none">HadirKu</p>
-            <p className="text-[11px] text-slate-500 mt-1 truncate">SMPN 2 Percut Sei Tuan</p>
+            <p className="text-base font-bold text-school-900 leading-tight">HadirKu</p>
+            <p className="text-[10px] font-medium text-slate-500 leading-tight mt-0.5 truncate">
+              {db.settings.schoolName}
+            </p>
           </div>
         </div>
 
@@ -794,11 +1055,16 @@ export default function App() {
               <div className="flex items-center gap-2.5 min-w-0">
                 <LogoImage
                   src={db.settings.schoolLogoUrl}
-                  alt="Logo SMPN 2 PST"
+                  alt="Logo UPT SPF SMPN 2 Percut Sei Tuan"
                   className="w-8 h-8"
                   fallbackType="school"
                 />
-                <span className="font-bold text-school-900 text-base truncate">HadirKu</span>
+                <div className="min-w-0">
+                  <p className="font-bold text-school-900 text-sm leading-tight">HadirKu</p>
+                  <p className="text-[10px] font-medium text-slate-500 leading-tight truncate">
+                    {db.settings.schoolName}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -869,7 +1135,8 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            <span className="hidden md:inline text-xs text-slate-500 whitespace-nowrap">
+            <SyncStatusBadge syncState={syncState} compact />
+            <span className="hidden xl:inline text-xs text-slate-500 whitespace-nowrap">
               {user.name} · {roleLabel}
             </span>
             <button
@@ -992,6 +1259,7 @@ export default function App() {
             <SettingsScreen
               database={db}
               settings={db.settings}
+              syncState={syncState}
               onSaveSettings={handleSaveSettings}
               onAddHoliday={handleAddHoliday}
               onDeleteHoliday={handleDeleteHoliday}
@@ -1001,6 +1269,12 @@ export default function App() {
             />
           )}
         </main>
+
+        <footer className="no-print border-t border-slate-200/80 bg-white/60 px-4 sm:px-6 lg:px-8 py-4 mt-auto">
+          <p className="text-center text-xs font-medium text-slate-400 tracking-wide">
+            &copy; pakyogo-dev 2026
+          </p>
+        </footer>
       </div>
 
       {/* Profile & Change Password Modal */}

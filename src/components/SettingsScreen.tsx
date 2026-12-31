@@ -8,10 +8,13 @@ import {
   DEFAULT_SCHOOL_LOGO,
   LogoImage,
 } from './BrandLogos';
+import { SyncState } from '../lib/firestoreSync';
+import { SyncStatusBadge } from './SyncStatusBadge';
 
 interface SettingsScreenProps {
   database: AppDatabase;
   settings: SchoolSettings;
+  syncState: SyncState;
   onSaveSettings: (next: SchoolSettings) => void;
   onAddHoliday: (entry: Omit<HolidayEntry, 'id'>) => void;
   onDeleteHoliday: (entry: HolidayEntry) => void;
@@ -29,6 +32,7 @@ const HOLIDAY_TYPES: HolidayType[] = [
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   database,
   settings,
+  syncState,
   onSaveSettings,
   onAddHoliday,
   onDeleteHoliday,
@@ -152,31 +156,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Tahun Ajaran
-                </label>
-                <input
-                  type="text"
-                  value={form.academicYear}
-                  onChange={(e) => setForm({ ...form, academicYear: e.target.value })}
-                  className="w-full h-10 px-3 border border-slate-300 rounded-lg text-sm font-mono tabular-nums outline-none focus:border-school-700"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Semester</label>
-                <select
-                  value={form.semester}
-                  onChange={(e) =>
-                    setForm({ ...form, semester: e.target.value as 'Ganjil' | 'Genap' })
-                  }
-                  className="w-full h-10 px-3 border border-slate-300 rounded-lg text-sm bg-white"
-                >
-                  <option value="Ganjil">Ganjil</option>
-                  <option value="Genap">Genap</option>
-                </select>
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Tahun Ajaran
+              </label>
+              <input
+                type="text"
+                value={form.academicYear}
+                onChange={(e) => setForm({ ...form, academicYear: e.target.value })}
+                className="w-full h-10 px-3 border border-slate-300 rounded-lg text-sm font-mono tabular-nums outline-none focus:border-school-700"
+              />
             </div>
 
             <div className="sm:col-span-2">
@@ -576,16 +565,36 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <div className="p-2 rounded-lg bg-slate-100 text-slate-700 shrink-0">
             <Database className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-base font-bold text-slate-900">Penyimpanan &amp; Koneksi Firebase</h2>
-            <p className="text-xs font-semibold text-school-800 mt-1">{dbStatus.label}</p>
+          <div className="flex-1 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-bold text-slate-900">
+                Penyimpanan &amp; Koneksi Firebase
+              </h2>
+              <SyncStatusBadge syncState={syncState} />
+            </div>
+            <p className="text-xs font-semibold text-school-800 mt-1.5">{dbStatus.label}</p>
             <p className="text-xs text-slate-600 mt-1 leading-relaxed">{dbStatus.description}</p>
-            <p className="text-xs text-slate-500 mt-2">
-              Untuk menghubungkan ke Firebase Firestore di Vercel, tambahkan variabel{' '}
-              <span className="font-mono text-slate-700">VITE_FIREBASE_API_KEY</span>,{' '}
-              <span className="font-mono text-slate-700">VITE_FIREBASE_PROJECT_ID</span>, dll. sesuai
-              panduan di <span className="font-mono text-slate-700">src/firebase.ts</span>.
-            </p>
+            {syncState.lastSyncedAt && (
+              <p className="text-[11px] text-slate-500 mt-1.5 font-mono tabular-nums">
+                Sinkron terakhir:{' '}
+                {new Intl.DateTimeFormat('id-ID', {
+                  dateStyle: 'medium',
+                  timeStyle: 'medium',
+                }).format(new Date(syncState.lastSyncedAt))}
+              </p>
+            )}
+            {syncState.errorMessage && (
+              <div className="mt-2.5 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed">
+                <p className="font-semibold">Status Koneksi: {syncState.errorMessage}</p>
+                {syncState.errorCode === 'permission-denied' && (
+                  <p className="mt-1">
+                    Buka <strong>Firebase Console &rarr; Firestore Database &rarr; Rules</strong> pada
+                    proyek <span className="font-mono">{dbStatus.projectId}</span> dan pastikan
+                    aturan baca/tulis sudah aktif untuk pengujian aplikasi.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
